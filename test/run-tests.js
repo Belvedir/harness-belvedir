@@ -13,6 +13,8 @@ const { execFile } = require("child_process");
 const MODEL_ID = "test/model";
 const JUDGE_ID = "test/judge";
 
+const hits = { auth: 0, flaky: 0 };
+
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
@@ -32,6 +34,17 @@ const server = http.createServer((req, res) => {
       const attempt = (user.match(/<attempt>\n([\s\S]*?)\n<\/attempt>/) || [])[1] || "";
       const pass = attempt.includes("correct final answer");
       content = JSON.stringify({ pass, reason: pass ? "accomplishes the task" : "does not" });
+    } else if (parsed.model === "test/auth-fail") {
+      hits.auth++;
+      res.writeHead(401).end("bad key");
+      return;
+    } else if (parsed.model === "test/flaky") {
+      // Retryable: 429 on the first request, then a normal answer.
+      if (++hits.flaky === 1) {
+        res.writeHead(429).end("slow down");
+        return;
+      }
+      content = "Here is the correct final answer, done differently than the reference.";
     } else if (parsed.model === MODEL_ID) {
       // The model under test: behavior keyed off markers in the task.
       if (user.includes("ECHO")) content = user; // degenerate: echoes the task
@@ -174,6 +187,24 @@ async function main(base) {
   fs.writeFileSync(tasksFile, JSON.stringify({ task: "x", verify: { kind: "rubric", criteria: [] } }));
   r = await runRunner(dir, { MODEL_API_BASE: base, BELVEDIR_TASKS_FILE: tasksFile });
   check("empty rubric criteria refuse", r.status === 1 && /criteria/.test(r.stdout), r.stdout);
+
+  // 8. A non-retryable 4xx fails fast: one request, no retry sleeps.
+  fs.writeFileSync(tasksFile, JSON.stringify({ task: "Answer this", expect: "an answer" }));
+  r = await runRunner(dir, {
+    MODEL: "test/auth-fail",
+    MODEL_API_BASE: base,
+    BELVEDIR_TASKS_FILE: tasksFile,
+  });
+  check("401 is requested exactly once", hits.auth === 1, `endpoint hit ${hits.auth} times`);
+  check("401 error surfaces", /HTTP 401/.test(r.stdout), r.stdout);
+
+  // 9. A retryable 429 still retries and then succeeds.
+  r = await runRunner(dir, {
+    MODEL: "test/flaky",
+    MODEL_API_BASE: base,
+    BELVEDIR_TASKS_FILE: tasksFile,
+  });
+  check("429 is retried then succeeds", r.status === 0 && hits.flaky === 2, `status ${r.status}, hits ${hits.flaky}\n${r.stdout}`);
 
   fs.rmSync(dir, { recursive: true, force: true });
 }

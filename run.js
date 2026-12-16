@@ -109,7 +109,9 @@ async function chat(endpoint, messages, { timeoutMs, maxTokens, temperature }) {
         lastErr = new Error(`HTTP ${res.status}`);
       } else if (!res.ok) {
         const body = (await res.text().catch(() => "")).slice(0, 300);
-        throw new Error(`HTTP ${res.status}: ${body}`);
+        const fatal = new Error(`HTTP ${res.status}: ${body}`);
+        fatal.fatal = true;
+        throw fatal;
       } else {
         const data = await res.json();
         const content = data?.choices?.[0]?.message?.content;
@@ -119,9 +121,10 @@ async function chat(endpoint, messages, { timeoutMs, maxTokens, temperature }) {
         return content;
       }
     } catch (e) {
+      // A non-retryable HTTP error fails fast, without sleeping or retrying.
+      if (e?.fatal) throw e;
       if (e?.name === "AbortError") lastErr = new Error(`timeout after ${timeoutMs}ms`);
       else if (!lastErr || e !== lastErr) lastErr = e;
-      // Non-retryable errors were thrown above; everything here retries.
     } finally {
       clearTimeout(timer);
     }
